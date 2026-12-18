@@ -56,6 +56,50 @@ jobs:
           echo "Hole $DAYS Tage."
           python sync_garmin.py --days $DAYS --sink files --out ./garmin
 
+      # Garmin tauscht beim Auffrischen den Login gegen einen neuen aus; die Bibliothek legt ihn
+      # in ~/.garminconnect ab. Ohne diesen Schritt ginge er mit dem Server verloren, und jeder
+      # Lauf startete wieder mit dem alten Login aus dem Secret, bis Garmin ihn ablehnt.
+      # Braucht SECRETS_PAT: Fine-grained Token nur fuer dieses Repo, Recht "Secrets: Read and write".
+      # Laeuft auch, wenn das Abrufen danach scheiterte (der Login kann vorher erneuert worden sein).
+      - name: Aufgefrischten Garmin-Login sichern
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_PAT }}
+          OLD_TOKEN_B64: ${{ secrets.GARMIN_TOKEN_B64 }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::SECRETS_PAT fehlt: der aufgefrischte Garmin-Login wird nicht gesichert."
+            exit 0
+          fi
+          trap 'rm -f garmin-ci-token.txt' EXIT
+          python sync_garmin.py --export-ci-token > /dev/null
+          # Gleicher Inhalt wie im Secret? (Vergleich der entpackten Dateien, Zeilenenden egal)
+          if python - <<'PY'
+          import base64, json, os, sys
+          def files(blob):
+              return json.loads(base64.b64decode(blob.strip().lstrip("\ufeff")).decode())
+          try:
+              same = files(open("garmin-ci-token.txt", encoding="utf-8").read()) == files(os.environ.get("OLD_TOKEN_B64", ""))
+          except Exception:
+              same = False
+          sys.exit(0 if same else 1)
+          PY
+          then
+            echo "Garmin-Login unveraendert."
+            # Zugriff trotzdem pruefen, damit ein abgelaufener SECRETS_PAT frueh auffaellt.
+            if ! gh api "repos/$GITHUB_REPOSITORY/actions/secrets/public-key" > /dev/null; then
+              echo "::error::SECRETS_PAT funktioniert nicht (abgelaufen oder ohne Recht 'Secrets: Read and write')."
+              exit 1
+            fi
+          else
+            if ! gh secret set GARMIN_TOKEN_B64 --repo "$GITHUB_REPOSITORY" < garmin-ci-token.txt; then
+              echo "::error::Neuer Garmin-Login konnte nicht gesichert werden: SECRETS_PAT abgelaufen oder ohne Recht 'Secrets: Read and write'."
+              exit 1
+            fi
+            echo "Aufgefrischten Garmin-Login im Secret gesichert."
+          fi
+
       - name: Seite bauen (Daten verschluesselt)
         env:
           DASH_PASSPHRASE: ${{ secrets.DASH_PASSPHRASE }}
