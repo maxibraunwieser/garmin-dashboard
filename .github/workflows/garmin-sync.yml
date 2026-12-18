@@ -9,6 +9,11 @@ on:
     # ausfallen -- engere Abstaende halten die Luecke dann trotzdem klein.
     - cron: "10 4,6,8,10,12,14,16,18,20 * * *"
   workflow_dispatch:           # Knopf "Run workflow" fuer sofort
+    inputs:
+      days:
+        description: "Wie viele Tage zurueck holen (z. B. 20, um eine Luecke zu fuellen)"
+        required: false
+        default: "7"
 
 permissions:
   contents: write              # docs/ zurueckschreiben (verschluesselt)
@@ -40,9 +45,14 @@ jobs:
       - name: Garmin abrufen
         env:
           GARMIN_TOKEN_B64: ${{ secrets.GARMIN_TOKEN_B64 }}
+          DAYS_INPUT: ${{ inputs.days }}   # nur beim Start per Hand gesetzt
         run: |
           # Beim allerersten Lauf gibt es noch keine Historie -> mehr holen.
-          if [ -f garmin/data.json ]; then DAYS=7; else DAYS=45; fi
+          # Per Hand gestartet: so viele Tage wie angegeben (z. B. nach einem Ausfall).
+          if [ ! -f garmin/data.json ]; then DAYS=45
+          elif [ -n "$DAYS_INPUT" ]; then DAYS="$DAYS_INPUT"
+          else DAYS=7; fi
+          case "$DAYS" in ''|*[!0-9]*) echo "Ungueltige Anzahl Tage: $DAYS"; exit 1;; esac
           echo "Hole $DAYS Tage."
           python sync_garmin.py --days $DAYS --sink files --out ./garmin
 
